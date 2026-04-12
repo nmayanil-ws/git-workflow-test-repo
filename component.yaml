@@ -1,0 +1,10 @@
+# ============================================================
+# component.yaml — Component Identity
+# ============================================================
+# Place this file in the ROOT of every repo that participates
+# in the versioning system. Update 'version' before merging
+# whenever you want to record a new component release.
+# ============================================================
+
+name: my-component          # Human-readable component name (e.g. "Auth Service")
+version: 0.1.0              # Component-level version (semver recommended)
