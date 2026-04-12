@@ -31,7 +31,7 @@ A cross-repository versioning system that automatically logs component releases 
 3. It authenticates with the Google Sheet via a service account.
 4. It reads the **current system version** from the `Config` tab.
 5. It finds (or creates) the tab for that system version (e.g. `v2.0`).
-6. It **upserts** the component's row — so each component appears once per version tab, always reflecting the latest merge.
+6. It **appends** a new row for the component — every merge gets its own entry, preserving full history.
 
 ---
 
@@ -118,7 +118,7 @@ version: 3.1.0           # current component version
 4. Old tabs (`v2.0`, `v1.0`) remain as historical records.
 
 ### Checking the current state
-Open the Google Sheet and look at the tab for the current system version. Each row shows the latest component version merged into that system release.
+Open the Google Sheet and look at the tab for the current system version. Each row is a merge event — you'll see the full history of component version changes within that system release.
 
 ---
 
@@ -134,6 +134,8 @@ Open the Google Sheet and look at the tab for the current system version. Each r
 
 | Component Name | Repo Name         | Component Version | Timestamp (UTC)      | Changes                        |
 |---------------|--------------------|-------------------|----------------------|--------------------------------|
+| Auth Service  | acme/auth-service  | 3.0.0             | 2026-04-08 11:20:00  | feat: add SSO support          |
+| API Gateway   | acme/api-gateway   | 2.4.0             | 2026-04-09 16:45:00  | refactor: middleware chain     |
 | Auth Service  | acme/auth-service  | 3.1.0             | 2026-04-12 10:30:00  | feat: add OAuth2 PKCE support  |
 | API Gateway   | acme/api-gateway   | 2.4.1             | 2026-04-11 14:15:00  | fix: rate limiter race cond    |
 | Dashboard UI  | acme/dashboard     | 1.8.0             | 2026-04-10 09:00:00  | feat: dark mode; fix: charts   |

@@ -2,7 +2,8 @@
 update_version_sheet.py
 ═══════════════════════════════════════════════════════════════
 Reads the current system version from the "Config" tab, then
-upserts a row for this component in the matching version tab.
+appends a new row for this component in the matching version tab.
+Every merge gets its own row, preserving full history.
 
 Place at:  .github/scripts/update_version_sheet.py
 
@@ -87,28 +88,13 @@ def get_or_create_version_tab(
     return ws
 
 
-def upsert_component_row(ws: gspread.Worksheet, row_data: list[str]) -> None:
+def append_component_row(ws: gspread.Worksheet, row_data: list[str]) -> None:
     """
-    If a row with the same Component Name + Repo Name already exists
-    in this tab, update it in place. Otherwise append a new row.
-    This means each component appears at most once per version tab,
-    always reflecting the latest merge.
+    Always append a new row for this component merge.
+    This keeps a full history — every version bump gets its own row.
     """
-    component_name = row_data[0]
-    repo_name = row_data[1]
-
-    all_values = ws.get_all_values()
-
-    for idx, row in enumerate(all_values):
-        if len(row) >= 2 and row[0] == component_name and row[1] == repo_name:
-            row_number = idx + 1  # 1-based
-            cell_range = f"A{row_number}:E{row_number}"
-            ws.update(cell_range, [row_data])
-            print(f"Updated existing row {row_number} for {component_name}")
-            return
-
     ws.append_row(row_data)
-    print(f"Appended new row for {component_name}")
+    print(f"Appended row for {row_data[0]} v{row_data[2]}")
 
 
 # ── Main ─────────────────────────────────────────────────────
@@ -138,9 +124,9 @@ def main():
     # 2. Get (or create) the tab for this system version
     ws = get_or_create_version_tab(spreadsheet, system_version)
 
-    # 3. Upsert the component row
+    # 3. Append the component row
     row = [component_name, repo_name, component_version, timestamp, changes]
-    upsert_component_row(ws, row)
+    append_component_row(ws, row)
 
     # ── Summary annotation for the Actions UI ────────────
     print(f"::notice::✅ {component_name} v{component_version} "
