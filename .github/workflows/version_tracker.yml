@@ -1,0 +1,79 @@
+# ============================================================
+# Version Tracker — GitHub Action
+# ============================================================
+# Place this file in every repo that participates in the
+# versioning system:  .github/workflows/version-tracker.yml
+#
+# Required repo-level secrets (or org-level):
+#   GOOGLE_SERVICE_ACCOUNT_JSON  – full JSON key of the SA
+#   VERSION_SHEET_ID             – Google Sheet ID
+# ============================================================
+
+name: Track Component Version
+
+on:
+  push:
+    branches: [main]          # fires after a merge / direct push
+
+permissions:
+  contents: read
+
+jobs:
+  update-version-sheet:
+    runs-on: ubuntu-latest
+    steps:
+
+      # ── 1. Checkout ────────────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2       # need previous commit for diff
+
+      # ── 2. Read component.yaml ─────────────────────────────
+      - name: Read component config
+        id: component
+        run: |
+          if [ ! -f component.yaml ]; then
+            echo "::error::component.yaml not found in repo root"
+            exit 1
+          fi
+
+          # Parse YAML with lightweight bash (no extra deps)
+          COMPONENT_NAME=$(grep '^name:' component.yaml | sed 's/name:\s*//')
+          COMPONENT_VERSION=$(grep '^version:' component.yaml | sed 's/version:\s*//')
+
+          echo "component_name=$COMPONENT_NAME"   >> "$GITHUB_OUTPUT"
+          echo "component_version=$COMPONENT_VERSION" >> "$GITHUB_OUTPUT"
+
+      # ── 3. Build a short change summary ────────────────────
+      - name: Generate change summary
+        id: changes
+        run: |
+          # Summarise the merged commits (last merge commit → HEAD)
+          SUMMARY=$(git log --oneline HEAD~1..HEAD --pretty=format:"%s" \
+                    | head -5 \
+                    | tr '\n' '; ' \
+                    | sed 's/; $//')
+          # Truncate to 500 chars for the sheet cell
+          SUMMARY="${SUMMARY:0:500}"
+          echo "summary=$SUMMARY" >> "$GITHUB_OUTPUT"
+
+      # ── 4. Install Python deps ─────────────────────────────
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install gspread google-auth pyyaml
+
+      # ── 5. Update Google Sheet ─────────────────────────────
+      - name: Update version sheet
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHEET_ID: ${{ secrets.VERSION_SHEET_ID }}
+          COMPONENT_NAME: ${{ steps.component.outputs.component_name }}
+          COMPONENT_VERSION: ${{ steps.component.outputs.component_version }}
+          REPO_NAME: ${{ github.repository }}
+          CHANGES: ${{ steps.changes.outputs.summary }}
+        run: python .github/scripts/update_version_sheet.py
