@@ -4,7 +4,11 @@
 # Place this file in every repo that participates in the
 # versioning system:  .github/workflows/version-tracker.yml
 #
-# Required repo-level secrets (or org-level):
+# Triggers when a GitHub Release is published.
+# Uses the release tag as the component version and the
+# release body as the change summary.
+#
+# Required secrets (org-level or repo-level):
 #   GOOGLE_SERVICE_ACCOUNT_JSON  – full JSON key of the SA
 #   VERSION_SHEET_ID             – Google Sheet ID
 # ============================================================
@@ -12,8 +16,8 @@
 name: Track Component Version
 
 on:
-  push:
-    branches: [main]          # fires after a merge / direct push
+  release:
+    types: [published]        # fires when a release is published
 
 permissions:
   contents: read
@@ -26,10 +30,8 @@ jobs:
       # ── 1. Checkout ────────────────────────────────────────
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 2       # need previous commit for diff
 
-      # ── 2. Read component.yaml ─────────────────────────────
+      # ── 2. Read component name from component.yaml ─────────
       - name: Read component config
         id: component
         run: |
@@ -37,26 +39,24 @@ jobs:
             echo "::error::component.yaml not found in repo root"
             exit 1
           fi
-
-          # Parse YAML with lightweight bash (no extra deps)
           COMPONENT_NAME=$(grep '^name:' component.yaml | sed 's/name:\s*//')
-          COMPONENT_VERSION=$(grep '^version:' component.yaml | sed 's/version:\s*//')
+          echo "component_name=$COMPONENT_NAME" >> "$GITHUB_OUTPUT"
 
-          echo "component_name=$COMPONENT_NAME"   >> "$GITHUB_OUTPUT"
-          echo "component_version=$COMPONENT_VERSION" >> "$GITHUB_OUTPUT"
-
-      # ── 3. Build a short change summary ────────────────────
-      - name: Generate change summary
-        id: changes
+      # ── 3. Extract release info ────────────────────────────
+      - name: Extract release info
+        id: release
+        env:
+          RELEASE_BODY: ${{ github.event.release.body }}
         run: |
-          # Summarise the merged commits (last merge commit → HEAD)
-          SUMMARY=$(git log --oneline HEAD~1..HEAD --pretty=format:"%s" \
-                    | head -5 \
-                    | tr '\n' '; ' \
-                    | sed 's/; $//')
-          # Truncate to 500 chars for the sheet cell
-          SUMMARY="${SUMMARY:0:500}"
-          echo "summary=$SUMMARY" >> "$GITHUB_OUTPUT"
+          # Strip leading 'v' from tag if present (v1.2.0 → 1.2.0)
+          TAG="${{ github.event.release.tag_name }}"
+          VERSION="${TAG#v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          # Use release body as change summary (truncate to 500 chars)
+          BODY=$(echo "$RELEASE_BODY" | head -10 | tr '\n' '; ' | sed 's/; $//')
+          BODY="${BODY:0:500}"
+          echo "changes=$BODY" >> "$GITHUB_OUTPUT"
 
       # ── 4. Install Python deps ─────────────────────────────
       - name: Set up Python
@@ -65,15 +65,87 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install gspread google-auth pyyaml
+        run: pip install gspread google-auth
 
-      # ── 5. Update Google Sheet ─────────────────────────────
+      # ── 5. Update Google Sheet (inline script) ─────────────
       - name: Update version sheet
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           SHEET_ID: ${{ secrets.VERSION_SHEET_ID }}
           COMPONENT_NAME: ${{ steps.component.outputs.component_name }}
-          COMPONENT_VERSION: ${{ steps.component.outputs.component_version }}
+          COMPONENT_VERSION: ${{ steps.release.outputs.version }}
           REPO_NAME: ${{ github.repository }}
-          CHANGES: ${{ steps.changes.outputs.summary }}
-        run: python .github/scripts/update_version_sheet.py
+          CHANGES: ${{ steps.release.outputs.changes }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+        run: |
+          python3 << 'PYEOF'
+          import json, os, sys
+          from datetime import datetime, timezone
+          import gspread
+          from google.oauth2.service_account import Credentials
+
+          SCOPES = [
+              "https://www.googleapis.com/auth/spreadsheets",
+              "https://www.googleapis.com/auth/drive",
+          ]
+          HEADER_ROW = [
+              "Component Name",
+              "Repo Name",
+              "Component Version",
+              "Release Tag",
+              "Timestamp (UTC)",
+              "Changes",
+              "Release URL",
+          ]
+          CONFIG_TAB = "Config"
+          VERSION_CELL = "B1"
+
+          # ── Auth ──
+          sa_json = os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]
+          creds = Credentials.from_service_account_info(json.loads(sa_json), scopes=SCOPES)
+          client = gspread.authorize(creds)
+          spreadsheet = client.open_by_key(os.environ["SHEET_ID"])
+
+          # ── Read system version from Config tab ──
+          try:
+              config_ws = spreadsheet.worksheet(CONFIG_TAB)
+          except gspread.WorksheetNotFound:
+              print(f"::error::'{CONFIG_TAB}' tab not found. Create it with the system version in B1.")
+              sys.exit(1)
+
+          system_version = (config_ws.acell(VERSION_CELL).value or "").strip()
+          if not system_version:
+              print(f"::error::System version is empty in {CONFIG_TAB}!{VERSION_CELL}")
+              sys.exit(1)
+
+          print(f"System version: {system_version}")
+
+          # ── Get or create version tab ──
+          tab_name = f"v{system_version}"
+          try:
+              ws = spreadsheet.worksheet(tab_name)
+          except gspread.WorksheetNotFound:
+              ws = spreadsheet.add_worksheet(title=tab_name, rows=100, cols=len(HEADER_ROW))
+              ws.append_row(HEADER_ROW)
+              ws.format("1", {
+                  "textFormat": {"bold": True},
+                  "backgroundColor": {"red": 0.9, "green": 0.93, "blue": 1.0},
+              })
+              print(f"Created new tab: {tab_name}")
+
+          # ── Append row ──
+          timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+          row = [
+              os.environ["COMPONENT_NAME"],
+              os.environ["REPO_NAME"],
+              os.environ["COMPONENT_VERSION"],
+              os.environ["RELEASE_TAG"],
+              timestamp,
+              os.environ.get("CHANGES", ""),
+              os.environ.get("RELEASE_URL", ""),
+          ]
+          ws.append_row(row)
+
+          print(f"::notice::✅ {row[0]} {row[3]} → system v{system_version}")
+          PYEOF
